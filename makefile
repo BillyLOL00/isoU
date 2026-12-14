@@ -16,7 +16,7 @@ export PORTLIBS := $(DEVKITPRO)/portlibs/wiiu
 
 include $(WUT_ROOT)/share/wut_rules
 
-LIBS          := -lwut -lfat -lm
+LIBS          := -lwut -lm
 LIBDIRS       := $(WUT_ROOT) $(PORTLIBS)
 
 export OUTPUT := $(CURDIR)/$(TARGET)
