@@ -3,7 +3,6 @@
 #include <sysapp/launch.h>
 #include <coreinit/screen.h>
 #include <coreinit/cache.h>
-#include <coreinit/filesystem.h>
 #include <coreinit/memdefaultheap.h>
 #include <coreinit/thread.h>
 #include <coreinit/time.h>
@@ -53,8 +52,8 @@ void DrawTextBothScreens(uint32_t row, const char* text) {
 }
 
 void FlipBuffers(void* tvBuf, size_t tvSize, void* drcBuf, size_t drcSize) {
-    DCFlushRange(tvBuf, tvSize);
-    DCFlushRange(drcBuf, drcSize);
+    if (tvBuf) DCFlushRange(tvBuf, tvSize);
+    if (drcBuf) DCFlushRange(drcBuf, drcSize);
     OSScreenFlipBuffersEx(SCREEN_TV);
     OSScreenFlipBuffersEx(SCREEN_DRC);
 }
@@ -155,7 +154,6 @@ bool WriteNintendontConfigs(const std::string& sdRoot, const std::string& gameRe
 }
 int main(int argc, char **argv) {
     WHBProcInit();
-    FSInit();
     OSScreenInit();
 
     size_t tvBufferSize = OSScreenGetBufferSizeEx(SCREEN_TV);
@@ -241,9 +239,9 @@ int main(int argc, char **argv) {
         OSScreenClearBufferEx(SCREEN_TV, 0x18103000);
         OSScreenClearBufferEx(SCREEN_DRC, 0x18103000);
 
-        DrawTextBothScreens(0, "====================================================");
-        DrawTextBothScreens(1, "   IsoU v1.7  |  ISO / GCM / CISO / FST Loader      ");
-        DrawTextBothScreens(2, "====================================================");
+        DrawTextBothScreens(0, "----------------------------------------------------");
+        DrawTextBothScreens(1, "   IsoU v1.8  |  ISO / GCM / CISO / FST Loader      ");
+        DrawTextBothScreens(2, "----------------------------------------------------");
 
         if (games.empty()) {
             DrawTextBothScreens(4, "No .iso, .gcm, .ciso, or FST games found in /games/!");
@@ -269,10 +267,9 @@ int main(int argc, char **argv) {
         OSSleepTicks(OSMillisecondsToTicks(16));
     }
 
-    MEMFreeToDefaultHeap(tvBuffer);
-    MEMFreeToDefaultHeap(drcBuffer);
+    if (tvBuffer) MEMFreeToDefaultHeap(tvBuffer);
+    if (drcBuffer) MEMFreeToDefaultHeap(drcBuffer);
     OSScreenShutdown();
-    FSShutdown();
     WHBProcShutdown();
     return 0;
 }
