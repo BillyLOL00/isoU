@@ -23,6 +23,8 @@ export OUTPUT := $(CURDIR)/$(TARGET)
 export VPATH  := $(foreach dir,$(SOURCES),$(CURDIR)/$(dir))
 export DEPSDIR := $(CURDIR)/$(BUILD)
 
+$(shell mkdir -p $(BUILD))
+
 CFILES        := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
 CPPFILES      := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
 OFILES        := $(CPPFILES:.cpp=.o) $(CFILES:.c=.o)
@@ -49,3 +51,4 @@ $(OUTPUT).rpx: $(OFILES)
 
 clean:
 	@rm -fr $(BUILD) $(OUTPUT).rpx $(OUTPUT).wuhb
+
