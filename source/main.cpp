@@ -21,6 +21,7 @@ struct IsoEntry {
     std::string displayName;
     std::string nintendontPath;
     std::string formatTag;
+    bool useUsb;
 };
 
 struct NIN_CFG {
@@ -29,22 +30,22 @@ struct NIN_CFG {
     uint32_t Config;
     uint32_t VideoMode;
     uint32_t Language;
-    char GamePath[256];
-    char CheatPath[256];
+    char GamePath[255];
+    char CheatPath[255];
     uint32_t MaxPads;
     uint32_t GameID;
     uint8_t MemCardBlocks;
     int8_t VideoScale;
     int8_t VideoOffset;
     uint8_t NetworkProfile;
-    uint32_t WiimoteStore[4];
-    uint32_t Reserved[3];
-} __attribute__((packed));
+    uint32_t WiiUGamepadSlot;
+};
+static_assert(sizeof(NIN_CFG) == 548, "Nintendont v11 config layout mismatch");
 
-#define NIN_CFG_AUTO_BOOT   (1 << 0)
-#define NIN_CFG_HID         (1 << 1)
-#define NIN_CFG_MEMCARDEMU  (1 << 5)
-#define NIN_CFG_WIIU_WIDE   (1 << 11)
+#define NIN_CFG_AUTO_BOOT   (1 << 7)
+#define NIN_CFG_MEMCARDEMU  (1 << 3)
+#define NIN_CFG_USB         (1 << 10)
+#define NIN_CFG_WIIU_WIDE   (1 << 15)
 
 void DrawTextBothScreens(uint32_t row, const char* text) {
     OSScreenPutFontEx(SCREEN_TV, 0, row, text);
@@ -76,11 +77,11 @@ std::string GetSupportedFormatTag(const std::string& filename) {
     if (lower.size() >= 4 && lower.substr(lower.size() - 4) == ".gcm") return "GCM";
     return "";
 }
-void ScanDirectoryForGames(const std::string& fullDir, const std::string& relDir, std::vector<IsoEntry>& list) {
+void ScanDirectoryForGames(const std::string& fullDir, const std::string& relDir, bool useUsb, std::vector<IsoEntry>& list) {
     if (relDir != "/games" && FileExists(fullDir + "/sys/boot.bin")) {
         size_t lastSlash = relDir.find_last_of('/');
         std::string label = (lastSlash != std::string::npos) ? relDir.substr(lastSlash + 1) : relDir;
-        list.push_back({label, relDir + "/", "FST"});
+        list.push_back({label, relDir + "/", "FST", useUsb});
         return;
     }
 
@@ -97,7 +98,7 @@ void ScanDirectoryForGames(const std::string& fullDir, const std::string& relDir
 
         struct stat st;
         if (stat(fullPath.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
-            ScanDirectoryForGames(fullPath, relPath, list);
+            ScanDirectoryForGames(fullPath, relPath, useUsb, list);
         } else {
             std::string tag = GetSupportedFormatTag(name);
             if (!tag.empty()) {
@@ -118,7 +119,7 @@ void ScanDirectoryForGames(const std::string& fullDir, const std::string& relDir
                         label = name.substr(0, dotPos);
                     }
                 }
-                list.push_back({label, relPath, tag});
+                list.push_back({label, relPath, tag, useUsb});
             }
         }
     }
@@ -133,22 +134,26 @@ bool WriteConfigFile(const std::string& path, const NIN_CFG& cfg) {
     return (written == sizeof(NIN_CFG));
 }
 
-bool WriteNintendontConfigs(const std::string& sdRoot, const std::string& gameRelPath, bool& wroteUsb) {
+bool WriteNintendontConfigs(const std::string& sdRoot, const std::string& usbRoot,
+                            const IsoEntry& game) {
     NIN_CFG cfg;
+    if (game.nintendontPath.size() >= sizeof(cfg.GamePath)) return false;
+
     memset(&cfg, 0, sizeof(NIN_CFG));
 
     cfg.Magicbytes = 0x01070CF6;
-    cfg.Version = 0x0000000A;
-    cfg.Config = NIN_CFG_AUTO_BOOT | NIN_CFG_HID | NIN_CFG_MEMCARDEMU | NIN_CFG_WIIU_WIDE;
+    cfg.Version = 0x0000000B;
+    cfg.Config = NIN_CFG_AUTO_BOOT | NIN_CFG_MEMCARDEMU | NIN_CFG_WIIU_WIDE;
+    if (game.useUsb) cfg.Config |= NIN_CFG_USB;
     cfg.VideoMode = 0;
     cfg.Language = 0xFFFFFFFF;
     cfg.MaxPads = 4;
     cfg.MemCardBlocks = 2;
 
-    strncpy(cfg.GamePath, gameRelPath.c_str(), sizeof(cfg.GamePath) - 1);
+    strncpy(cfg.GamePath, game.nintendontPath.c_str(), sizeof(cfg.GamePath) - 1);
 
     bool wroteSd = WriteConfigFile(sdRoot + "/nincfg.bin", cfg);
-    wroteUsb = WriteConfigFile("fs:/vol/external02/nincfg.bin", cfg);
+    bool wroteUsb = WriteConfigFile(usbRoot + "/nincfg.bin", cfg);
 
     return (wroteSd || wroteUsb);
 }
@@ -169,10 +174,15 @@ int main(int argc, char **argv) {
 
     std::vector<IsoEntry> games;
     std::string sdRoot = "fs:/vol/external01";
-    ScanDirectoryForGames(sdRoot + "/games", "/games", games);
+    std::string usbRoot = "fs:/vol/external02";
+    ScanDirectoryForGames(sdRoot + "/games", "/games", false, games);
+    ScanDirectoryForGames(usbRoot + "/games", "/games", true, games);
 
     std::sort(games.begin(), games.end(), [](const IsoEntry& a, const IsoEntry& b) {
-        return ToLower(a.displayName) < ToLower(b.displayName);
+        std::string aName = ToLower(a.displayName);
+        std::string bName = ToLower(b.displayName);
+        if (aName != bName) return aName < bName;
+        return a.useUsb < b.useUsb;
     });
 
     int selected = 0;
@@ -220,13 +230,12 @@ int main(int argc, char **argv) {
 
             if (pressed & (VPAD_BUTTON_A | VPAD_BUTTON_X)) {
                 uint64_t tid = (pressed & VPAD_BUTTON_X) ? VWII_MENU_TID : NINTENDONT_FORWARDER_TID;
-                bool wroteUsb = false;
-                if (WriteNintendontConfigs(sdRoot, games[selected].nintendontPath, wroteUsb)) {
+                if (WriteNintendontConfigs(sdRoot, usbRoot, games[selected])) {
                     statusMsg = "Booting " + games[selected].displayName + "...";
                     SYSLaunchTitle(tid);
                     break;
                 } else {
-                    statusMsg = "ERROR: Could not write nincfg.bin to SD!";
+                    statusMsg = "ERROR: Could not write nincfg.bin to SD or USB!";
                 }
             }
         }
@@ -245,19 +254,21 @@ int main(int argc, char **argv) {
 
         if (games.empty()) {
             DrawTextBothScreens(4, "No .iso, .gcm, .ciso, or FST games found in /games/!");
-            DrawTextBothScreens(5, "Put games in sd:/games/GameName/game.iso");
+            DrawTextBothScreens(5, "Put games in sd:/games/ or usb:/games/");
         } else {
             int endIdx = std::min((int)games.size(), scrollOffset + maxVisible);
             for (int i = scrollOffset; i < endIdx; i++) {
                 char line[128];
-                snprintf(line, sizeof(line), "%s [%s] %s",
+                snprintf(line, sizeof(line), "%s [%s %s] %s",
                          (i == selected) ? " >>" : "   ",
+                         games[i].useUsb ? "USB" : "SD",
                          games[i].formatTag.c_str(),
                          games[i].displayName.c_str());
                 DrawTextBothScreens(4 + (i - scrollOffset), line);
             }
             char footer[128];
-            snprintf(footer, sizeof(footer), "Game %d/%d: %s", selected + 1, (int)games.size(), games[selected].nintendontPath.c_str());
+            snprintf(footer, sizeof(footer), "Game %d/%d: %s:%s", selected + 1, (int)games.size(),
+                     games[selected].useUsb ? "USB" : "SD", games[selected].nintendontPath.c_str());
             DrawTextBothScreens(17, footer);
         }
 
