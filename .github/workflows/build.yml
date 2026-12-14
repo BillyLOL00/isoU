@@ -1,0 +1,25 @@
+name: Build IsoU WUHB
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkitppc:latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compile WUHB
+        run: make
+
+      - name: Upload IsoU.wuhb
+        uses: actions/upload-artifact@v4
+        with:
+          name: IsoU-Aroma
+          path: IsoU.wuhb
