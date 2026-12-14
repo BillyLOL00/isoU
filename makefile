@@ -20,7 +20,7 @@ $(error "Please set DEVKITPRO in your environment. export DEVKITPRO=<path to>dev
 endif
 
 export WUT_ROOT := $(DEVKITPRO)/wut
-include $(WUT_ROOT)/share/wut.rules
+include $(WUT_ROOT)/share/wut_rules
 
 export OUTPUT := $(CURDIR)/$(TARGET)
 export VPATH  := $(foreach dir,$(SOURCES),$(CURDIR)/$(dir))
@@ -47,3 +47,4 @@ $(OUTPUT).rpx: $(OFILES)
 
 clean:
 	@rm -fr $(BUILD) $(OUTPUT).rpx $(OUTPUT).wuhb
+
