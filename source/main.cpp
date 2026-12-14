@@ -1,10 +1,8 @@
 #include <whb/proc.h>
 #include <whb/log.h>
 #include <whb/log_console.h>
-#include <whb/sdcard.h>
 #include <vpad/input.h>
 #include <sysapp/launch.h>
-#include <coreinit/mcp.h>
 #include <coreinit/thread.h>
 #include <coreinit/time.h>
 #include <dirent.h>
@@ -15,7 +13,8 @@
 #include <cstring>
 #include <algorithm>
 
-#define DEFAULT_NINTENDONT_TID 0x0005000010102000ULL
+#define NINTENDONT_FORWARDER_TID 0x0005000010102000ULL
+#define VWII_MENU_TID            0x0005001010004000ULL
 
 struct IsoEntry {
     std::string displayName;
@@ -69,39 +68,6 @@ std::string GetSupportedFormatTag(const std::string& filename) {
         return "GCM";
     }
     return "";
-}
-
-uint64_t FindNintendontForwarderTID() {
-    int32_t mcpHandle = MCP_Open();
-    if (mcpHandle < 0) return DEFAULT_NINTENDONT_TID;
-
-    uint64_t foundTid = 0;
-    uint32_t count = 0;
-    MCP_TitleListByAppType(mcpHandle, MCP_APP_TYPE_GAME, &count, nullptr, 0);
-
-    if (count > 0) {
-        std::vector<MCPTitleListType> titles(count);
-        uint32_t outCount = 0;
-        if (MCP_TitleListByAppType(mcpHandle, MCP_APP_TYPE_GAME, &outCount, titles.data(), count * sizeof(MCPTitleListType)) >= 0) {
-            for (uint32_t i = 0; i < outCount; i++) {
-                char metaPath[512];
-                snprintf(metaPath, sizeof(metaPath), "%s/meta/meta.xml", titles[i].path);
-                FILE* f = fopen(metaPath, "rb");
-                if (f) {
-                    char buf[2048] = {0};
-                    fread(buf, 1, sizeof(buf) - 1, f);
-                    fclose(f);
-                    std::string xml(buf);
-                    if (xml.find("Nintendont") != std::string::npos || xml.find("nintendont") != std::string::npos) {
-                        foundTid = titles[i].titleId;
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    MCP_Close(mcpHandle);
-    return (foundTid != 0) ? foundTid : DEFAULT_NINTENDONT_TID;
 }
 void ScanDirectoryForGames(const std::string& fullDir, const std::string& relDir, std::vector<IsoEntry>& list) {
     if (relDir != "/games" && FileExists(fullDir + "/sys/boot.bin")) {
@@ -176,23 +142,23 @@ bool WriteNintendontConfigs(const std::string& sdRoot, const std::string& gameRe
     strncpy(cfg.GamePath, gameRelPath.c_str(), sizeof(cfg.GamePath) - 1);
 
     bool wroteSd = WriteConfigFile(sdRoot + "/nincfg.bin", cfg);
-    wroteUsb = WriteConfigFile("/vol/external02/nincfg.bin", cfg) || WriteConfigFile("usb:/nincfg.bin", cfg);
+    wroteUsb = WriteConfigFile("/vol/external02/nincfg.bin", cfg);
 
     return (wroteSd || wroteUsb);
 }
 
-void LaunchSelectedGame(const IsoEntry& game, const std::string& sdRoot, uint64_t forwarderTid) {
+void LaunchSelectedGame(const IsoEntry& game, const std::string& sdRoot, uint64_t targetTid) {
     WHBLogPrintf("\nSelected [%s]: %s", game.formatTag.c_str(), game.displayName.c_str());
     WHBLogConsoleDraw();
 
     bool wroteUsb = false;
     if (WriteNintendontConfigs(sdRoot, game.nintendontPath, wroteUsb)) {
-        WHBLogPrintf("Saved nincfg.bin (SD: OK | FAT32 USB: %s)", wroteUsb ? "OK" : "Not Found");
-        WHBLogPrintf("Booting Nintendont forwarder (%016llX)...", forwarderTid);
+        WHBLogPrintf("Saved nincfg.bin (SD: OK | USB: %s)", wroteUsb ? "OK" : "Skipped");
+        WHBLogPrintf("Launching title...");
         WHBLogConsoleDraw();
-        SYSLaunchTitle(forwarderTid);
+        SYSLaunchTitle(targetTid);
     } else {
-        WHBLogPrintf("ERROR: Could not write nincfg.bin to SD or USB!");
+        WHBLogPrintf("ERROR: Could not write nincfg.bin to SD!");
         WHBLogConsoleDraw();
     }
 }
@@ -201,18 +167,17 @@ int main(int argc, char **argv) {
     WHBLogConsoleInit();
 
     WHBLogConsoleSetColor(0x181030FF);
-    WHBLogPrintf("IsoU - Scanning SD (/games) for ISO, GCM, CISO & FST...");
+    WHBLogPrintf("IsoU v1.6 - Scanning SD card for GameCube games...");
     WHBLogConsoleDraw();
 
     std::vector<IsoEntry> games;
-    std::string sdRoot;
+    std::string sdRoot = "/vol/external01";
+    ScanDirectoryForGames(sdRoot + "/games", "/games", games);
 
-    if (WHBMountSdCard()) {
-        sdRoot = WHBGetSdCardMountPath();
-        ScanDirectoryForGames(sdRoot + "/games", "/games", games);
+    if (games.empty()) {
+        sdRoot = "sd:";
+        ScanDirectoryForGames("sd:/games", "/games", games);
     }
-
-    uint64_t forwarderTid = FindNintendontForwarderTID();
 
     std::sort(games.begin(), games.end(), [](const IsoEntry& a, const IsoEntry& b) {
         return ToLower(a.displayName) < ToLower(b.displayName);
@@ -259,7 +224,7 @@ int main(int argc, char **argv) {
                     int targetIdx = scrollOffset + touchedRow;
                     if (touchedRow >= 0 && touchedRow < maxVisible && targetIdx < (int)games.size()) {
                         if (targetIdx == selected) {
-                            LaunchSelectedGame(games[selected], sdRoot, forwarderTid);
+                            LaunchSelectedGame(games[selected], sdRoot, NINTENDONT_FORWARDER_TID);
                             break;
                         } else {
                             selected = targetIdx;
@@ -272,7 +237,11 @@ int main(int argc, char **argv) {
             }
 
             if (pressed & VPAD_BUTTON_A) {
-                LaunchSelectedGame(games[selected], sdRoot, forwarderTid);
+                LaunchSelectedGame(games[selected], sdRoot, NINTENDONT_FORWARDER_TID);
+                break;
+            }
+            if (pressed & VPAD_BUTTON_X) {
+                LaunchSelectedGame(games[selected], sdRoot, VWII_MENU_TID);
                 break;
             }
         }
@@ -287,17 +256,17 @@ int main(int argc, char **argv) {
             }
 
             for (int i = 0; i < 24; i++) {
-                WHBLogPrintf("");
+                WHBLogPrintf(" ");
             }
 
             WHBLogPrintf("--------------------------------------------------");
-            WHBLogPrintf("    IsoU v1.5  |  ISO / GCM / CISO / FST Loader   ");
+            WHBLogPrintf("    IsoU v1.6  |  ISO / GCM / CISO / FST Loader   ");
             WHBLogPrintf("--------------------------------------------------");
-            WHBLogPrintf("D-Pad/Touch: Select | A/Tap Again: Boot | HOME: Exit\n");
+            WHBLogPrintf("A: Forwarder | X: vWii Menu | HOME: Exit\n");
 
             if (games.empty()) {
-                WHBLogPrintf("No .iso, .gcm, .ciso, or FST games in sd:/games/!");
-                WHBLogPrintf("Example: sd:/games/GameName/game.iso");
+                WHBLogPrintf("No .iso, .gcm, .ciso, or FST games found in /games/!");
+                WHBLogPrintf("Checked: /vol/external01/games & sd:/games");
             } else {
                 int endIdx = std::min((int)games.size(), scrollOffset + maxVisible);
                 for (int i = scrollOffset; i < endIdx; i++) {
@@ -317,7 +286,6 @@ int main(int argc, char **argv) {
         OSSleepTicks(OSMillisecondsToTicks(16));
     }
 
-    WHBUnmountSdCard();
     WHBLogConsoleFree();
     WHBProcShutdown();
     return 0;
