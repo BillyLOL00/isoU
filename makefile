@@ -35,9 +35,9 @@ export LIBPATHS := $(foreach dir,$(LIBDIRS),-L$(dir)/lib)
 
 export LD     := $(CXX)
 
-CFLAGS        := -g -O2 -Wall -mcpu=750 -meabi -mhard-float $(INCLUDE)
+CFLAGS        := -g -O2 -Wall $(MACHDEP) $(INCLUDE)
 CXXFLAGS      := $(CFLAGS) -std=c++17
-LDFLAGS       := -g -mcpu=750 -meabi -mhard-float -Wl,-Map,$(notdir $@).map
+LDFLAGS       := -g $(MACHDEP) $(RPXSPECS) -Wl,-Map,$(notdir $@).map
 
 .PHONY: all clean
 
