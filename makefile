@@ -15,11 +15,12 @@ CFLAGS        := -g -O2 -Wall $(ARCH) $(DEFINES)
 CXXFLAGS      := $(CFLAGS) -std=c++17
 LDFLAGS       := $(ARCH) -Wl,-Map,$(notdir $@).map
 
-ifeq ($(strip $(DEVKITPPC)),)
-$(error "Please set DEVKITPPC in your environment. export DEVKITPPC=<path to>devkitPPC")
+ifeq ($(strip $(DEVKITPRO)),)
+$(error "Please set DEVKITPRO in your environment. export DEVKITPRO=<path to>devkitPro")
 endif
 
-include $(DEVKITPPC)/wiiu_rules
+export WUT_ROOT := $(DEVKITPRO)/wut
+include $(WUT_ROOT)/share/wut.rules
 
 export OUTPUT := $(CURDIR)/$(TARGET)
 export VPATH  := $(foreach dir,$(SOURCES),$(CURDIR)/$(dir))
