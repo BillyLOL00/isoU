@@ -7,7 +7,6 @@
 #include <coreinit/mcp.h>
 #include <coreinit/thread.h>
 #include <coreinit/time.h>
-#include <fat.h>
 #include <dirent.h>
 #include <sys/stat.h>
 #include <vector>
@@ -177,7 +176,7 @@ bool WriteNintendontConfigs(const std::string& sdRoot, const std::string& gameRe
     strncpy(cfg.GamePath, gameRelPath.c_str(), sizeof(cfg.GamePath) - 1);
 
     bool wroteSd = WriteConfigFile(sdRoot + "/nincfg.bin", cfg);
-    wroteUsb = WriteConfigFile("usb:/nincfg.bin", cfg);
+    wroteUsb = WriteConfigFile("/vol/external02/nincfg.bin", cfg) || WriteConfigFile("usb:/nincfg.bin", cfg);
 
     return (wroteSd || wroteUsb);
 }
@@ -197,7 +196,6 @@ void LaunchSelectedGame(const IsoEntry& game, const std::string& sdRoot, uint64_
         WHBLogConsoleDraw();
     }
 }
-
 int main(int argc, char **argv) {
     WHBProcInit();
     WHBLogConsoleInit();
@@ -205,8 +203,6 @@ int main(int argc, char **argv) {
     WHBLogConsoleSetColor(0x181030FF);
     WHBLogPrintf("IsoU - Scanning SD (/games) for ISO, GCM, CISO & FST...");
     WHBLogConsoleDraw();
-
-    fatInitDefault();
 
     std::vector<IsoEntry> games;
     std::string sdRoot;
