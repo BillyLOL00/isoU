@@ -1,3 +1,10 @@
+ifeq ($(strip $(DEVKITPRO)),)
+$(error "Please set DEVKITPRO in your environment. export DEVKITPRO=<path to>devkitPro")
+endif
+
+export WUT_ROOT := $(DEVKITPRO)/wut
+include $(WUT_ROOT)/share/wut_rules
+
 TARGET        := IsoU
 BUILD         := build
 SOURCES       := source
@@ -7,17 +14,8 @@ APP_NAME      := IsoU
 APP_AUTHOR    := Custom Homebrew
 APP_SHORTNAME := IsoU
 
-ifeq ($(strip $(DEVKITPRO)),)
-$(error "Please set DEVKITPRO in your environment. export DEVKITPRO=<path to>devkitPro")
-endif
-
-export WUT_ROOT := $(DEVKITPRO)/wut
-export PORTLIBS := $(DEVKITPRO)/portlibs/wiiu
-
-include $(WUT_ROOT)/share/wut_rules
-
 LIBS          := -lwut -lm
-LIBDIRS       := $(WUT_ROOT) $(PORTLIBS)
+LIBDIRS       := $(WUT_ROOT)
 
 export OUTPUT := $(CURDIR)/$(TARGET)
 export VPATH  := $(foreach dir,$(SOURCES),$(CURDIR)/$(dir))
@@ -35,20 +33,17 @@ export INCLUDE := $(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
 
 export LIBPATHS := $(foreach dir,$(LIBDIRS),-L$(dir)/lib)
 
-ARCH          := -mcpu=750 -meabi -mhard-float
-CFLAGS        := -g -O2 -Wall $(ARCH) $(DEFINES) $(INCLUDE)
+export LD     := $(CXX)
+
+CFLAGS        := -g -O2 -Wall -mcpu=750 -meabi -mhard-float $(INCLUDE)
 CXXFLAGS      := $(CFLAGS) -std=c++17
-LDFLAGS       := $(ARCH) -Wl,-Map,$(notdir $@).map
+LDFLAGS       := -g -mcpu=750 -meabi -mhard-float -Wl,-Map,$(notdir $@).map
 
 .PHONY: all clean
 
 all: $(OUTPUT).wuhb
 
-$(OUTPUT).wuhb: $(OUTPUT).rpx
-	wuhbtool $< $@ --name="$(APP_NAME)" --short-name="$(APP_SHORTNAME)" --author="$(APP_AUTHOR)"
-
 $(OUTPUT).rpx: $(OFILES)
 
 clean:
-	@rm -fr $(BUILD) $(OUTPUT).rpx $(OUTPUT).wuhb
-
+	@rm -fr $(BUILD) $(OUTPUT).rpx $(OUTPUT).elf $(OUTPUT).wuhb
