@@ -1,8 +1,10 @@
 #include <whb/proc.h>
-#include <whb/log.h>
-#include <whb/log_console.h>
 #include <vpad/input.h>
 #include <sysapp/launch.h>
+#include <coreinit/screen.h>
+#include <coreinit/cache.h>
+#include <coreinit/filesystem.h>
+#include <coreinit/memdefaultheap.h>
 #include <coreinit/thread.h>
 #include <coreinit/time.h>
 #include <dirent.h>
@@ -45,6 +47,18 @@ struct NIN_CFG {
 #define NIN_CFG_MEMCARDEMU  (1 << 5)
 #define NIN_CFG_WIIU_WIDE   (1 << 11)
 
+void DrawTextBothScreens(uint32_t row, const char* text) {
+    OSScreenPutFontEx(SCREEN_TV, 0, row, text);
+    OSScreenPutFontEx(SCREEN_DRC, 0, row, text);
+}
+
+void FlipBuffers(void* tvBuf, size_t tvSize, void* drcBuf, size_t drcSize) {
+    DCFlushRange(tvBuf, tvSize);
+    DCFlushRange(drcBuf, drcSize);
+    OSScreenFlipBuffersEx(SCREEN_TV);
+    OSScreenFlipBuffersEx(SCREEN_DRC);
+}
+
 std::string ToLower(const std::string& str) {
     std::string out = str;
     std::transform(out.begin(), out.end(), out.begin(), ::tolower);
@@ -58,15 +72,9 @@ bool FileExists(const std::string& path) {
 
 std::string GetSupportedFormatTag(const std::string& filename) {
     std::string lower = ToLower(filename);
-    if (lower.size() >= 5 && lower.substr(lower.size() - 5) == ".ciso") {
-        return "CISO";
-    }
-    if (lower.size() >= 4 && lower.substr(lower.size() - 4) == ".iso") {
-        return "ISO";
-    }
-    if (lower.size() >= 4 && lower.substr(lower.size() - 4) == ".gcm") {
-        return "GCM";
-    }
+    if (lower.size() >= 5 && lower.substr(lower.size() - 5) == ".ciso") return "CISO";
+    if (lower.size() >= 4 && lower.substr(lower.size() - 4) == ".iso") return "ISO";
+    if (lower.size() >= 4 && lower.substr(lower.size() - 4) == ".gcm") return "GCM";
     return "";
 }
 void ScanDirectoryForGames(const std::string& fullDir, const std::string& relDir, std::vector<IsoEntry>& list) {
@@ -95,7 +103,6 @@ void ScanDirectoryForGames(const std::string& fullDir, const std::string& relDir
             std::string tag = GetSupportedFormatTag(name);
             if (!tag.empty()) {
                 std::string lowerName = ToLower(name);
-
                 if (lowerName == "disc2.iso" || lowerName == "disc2.gcm" || lowerName == "disc2.ciso") {
                     continue;
                 }
@@ -142,42 +149,29 @@ bool WriteNintendontConfigs(const std::string& sdRoot, const std::string& gameRe
     strncpy(cfg.GamePath, gameRelPath.c_str(), sizeof(cfg.GamePath) - 1);
 
     bool wroteSd = WriteConfigFile(sdRoot + "/nincfg.bin", cfg);
-    wroteUsb = WriteConfigFile("/vol/external02/nincfg.bin", cfg);
+    wroteUsb = WriteConfigFile("fs:/vol/external02/nincfg.bin", cfg);
 
     return (wroteSd || wroteUsb);
 }
-
-void LaunchSelectedGame(const IsoEntry& game, const std::string& sdRoot, uint64_t targetTid) {
-    WHBLogPrintf("\nSelected [%s]: %s", game.formatTag.c_str(), game.displayName.c_str());
-    WHBLogConsoleDraw();
-
-    bool wroteUsb = false;
-    if (WriteNintendontConfigs(sdRoot, game.nintendontPath, wroteUsb)) {
-        WHBLogPrintf("Saved nincfg.bin (SD: OK | USB: %s)", wroteUsb ? "OK" : "Skipped");
-        WHBLogPrintf("Launching title...");
-        WHBLogConsoleDraw();
-        SYSLaunchTitle(targetTid);
-    } else {
-        WHBLogPrintf("ERROR: Could not write nincfg.bin to SD!");
-        WHBLogConsoleDraw();
-    }
-}
 int main(int argc, char **argv) {
     WHBProcInit();
-    WHBLogConsoleInit();
+    FSInit();
+    OSScreenInit();
 
-    WHBLogConsoleSetColor(0x181030FF);
-    WHBLogPrintf("IsoU v1.6 - Scanning SD card for GameCube games...");
-    WHBLogConsoleDraw();
+    size_t tvBufferSize = OSScreenGetBufferSizeEx(SCREEN_TV);
+    size_t drcBufferSize = OSScreenGetBufferSizeEx(SCREEN_DRC);
+
+    void* tvBuffer = MEMAllocFromDefaultHeapEx(tvBufferSize, 0x100);
+    void* drcBuffer = MEMAllocFromDefaultHeapEx(drcBufferSize, 0x100);
+
+    OSScreenSetBufferEx(SCREEN_TV, tvBuffer);
+    OSScreenSetBufferEx(SCREEN_DRC, drcBuffer);
+    OSScreenEnableEx(SCREEN_TV, true);
+    OSScreenEnableEx(SCREEN_DRC, true);
 
     std::vector<IsoEntry> games;
-    std::string sdRoot = "/vol/external01";
+    std::string sdRoot = "fs:/vol/external01";
     ScanDirectoryForGames(sdRoot + "/games", "/games", games);
-
-    if (games.empty()) {
-        sdRoot = "sd:";
-        ScanDirectoryForGames("sd:/games", "/games", games);
-    }
 
     std::sort(games.begin(), games.end(), [](const IsoEntry& a, const IsoEntry& b) {
         return ToLower(a.displayName) < ToLower(b.displayName);
@@ -185,9 +179,9 @@ int main(int argc, char **argv) {
 
     int selected = 0;
     int scrollOffset = 0;
-    const int maxVisible = 14;
-    bool needsRedraw = true;
+    const int maxVisible = 12;
     bool wasTouching = false;
+    std::string statusMsg = "A: Boot Forwarder | X: Boot vWii Menu | HOME: Exit";
 
     VPADStatus vpadStatus;
     VPADReadError vpadError;
@@ -201,92 +195,84 @@ int main(int argc, char **argv) {
 
             if (pressed & (VPAD_BUTTON_DOWN | VPAD_STICK_L_EMULATION_DOWN)) {
                 selected = (selected + 1) % games.size();
-                needsRedraw = true;
             }
             if (pressed & (VPAD_BUTTON_UP | VPAD_STICK_L_EMULATION_UP)) {
                 selected = (selected - 1 + games.size()) % games.size();
-                needsRedraw = true;
             }
             if (pressed & VPAD_BUTTON_R) {
                 selected = std::min((int)games.size() - 1, selected + maxVisible);
-                needsRedraw = true;
             }
             if (pressed & VPAD_BUTTON_L) {
                 selected = std::max(0, selected - maxVisible);
-                needsRedraw = true;
             }
 
             VPADGetTPCalibratedPoint(VPAD_CHAN_0, &tpCalibrated, &vpadStatus.tpNormal);
             if (tpCalibrated.touched && tpCalibrated.validity == VPAD_VALID) {
                 if (!wasTouching) {
                     wasTouching = true;
-                    int touchedRow = (tpCalibrated.y - 110) / 22;
+                    int touchedRow = (tpCalibrated.y - 95) / 24;
                     int targetIdx = scrollOffset + touchedRow;
                     if (touchedRow >= 0 && touchedRow < maxVisible && targetIdx < (int)games.size()) {
-                        if (targetIdx == selected) {
-                            LaunchSelectedGame(games[selected], sdRoot, NINTENDONT_FORWARDER_TID);
-                            break;
-                        } else {
-                            selected = targetIdx;
-                            needsRedraw = true;
-                        }
+                        selected = targetIdx;
                     }
                 }
             } else {
                 wasTouching = false;
             }
 
-            if (pressed & VPAD_BUTTON_A) {
-                LaunchSelectedGame(games[selected], sdRoot, NINTENDONT_FORWARDER_TID);
-                break;
-            }
-            if (pressed & VPAD_BUTTON_X) {
-                LaunchSelectedGame(games[selected], sdRoot, VWII_MENU_TID);
-                break;
+            if (pressed & (VPAD_BUTTON_A | VPAD_BUTTON_X)) {
+                uint64_t tid = (pressed & VPAD_BUTTON_X) ? VWII_MENU_TID : NINTENDONT_FORWARDER_TID;
+                bool wroteUsb = false;
+                if (WriteNintendontConfigs(sdRoot, games[selected].nintendontPath, wroteUsb)) {
+                    statusMsg = "Booting " + games[selected].displayName + "...";
+                    SYSLaunchTitle(tid);
+                    break;
+                } else {
+                    statusMsg = "ERROR: Could not write nincfg.bin to SD!";
+                }
             }
         }
 
-        if (needsRedraw) {
-            if (!games.empty()) {
-                if (selected < scrollOffset) {
-                    scrollOffset = selected;
-                } else if (selected >= scrollOffset + maxVisible) {
-                    scrollOffset = selected - maxVisible + 1;
-                }
-            }
-
-            for (int i = 0; i < 24; i++) {
-                WHBLogPrintf(" ");
-            }
-
-            WHBLogPrintf("--------------------------------------------------");
-            WHBLogPrintf("    IsoU v1.6  |  ISO / GCM / CISO / FST Loader   ");
-            WHBLogPrintf("--------------------------------------------------");
-            WHBLogPrintf("A: Forwarder | X: vWii Menu | HOME: Exit\n");
-
-            if (games.empty()) {
-                WHBLogPrintf("No .iso, .gcm, .ciso, or FST games found in /games/!");
-                WHBLogPrintf("Checked: /vol/external01/games & sd:/games");
-            } else {
-                int endIdx = std::min((int)games.size(), scrollOffset + maxVisible);
-                for (int i = scrollOffset; i < endIdx; i++) {
-                    if (i == selected) {
-                        WHBLogPrintf(" >> [%s] %s", games[i].formatTag.c_str(), games[i].displayName.c_str());
-                    } else {
-                        WHBLogPrintf("    [%s] %s", games[i].formatTag.c_str(), games[i].displayName.c_str());
-                    }
-                }
-                WHBLogPrintf("\nGame %d of %d | Path: %s", selected + 1, (int)games.size(), games[selected].nintendontPath.c_str());
-            }
-
-            WHBLogConsoleDraw();
-            needsRedraw = false;
+        if (!games.empty()) {
+            if (selected < scrollOffset) scrollOffset = selected;
+            else if (selected >= scrollOffset + maxVisible) scrollOffset = selected - maxVisible + 1;
         }
+
+        OSScreenClearBufferEx(SCREEN_TV, 0x18103000);
+        OSScreenClearBufferEx(SCREEN_DRC, 0x18103000);
+
+        DrawTextBothScreens(0, "====================================================");
+        DrawTextBothScreens(1, "   IsoU v1.7  |  ISO / GCM / CISO / FST Loader      ");
+        DrawTextBothScreens(2, "====================================================");
+
+        if (games.empty()) {
+            DrawTextBothScreens(4, "No .iso, .gcm, .ciso, or FST games found in /games/!");
+            DrawTextBothScreens(5, "Put games in sd:/games/GameName/game.iso");
+        } else {
+            int endIdx = std::min((int)games.size(), scrollOffset + maxVisible);
+            for (int i = scrollOffset; i < endIdx; i++) {
+                char line[128];
+                snprintf(line, sizeof(line), "%s [%s] %s",
+                         (i == selected) ? " >>" : "   ",
+                         games[i].formatTag.c_str(),
+                         games[i].displayName.c_str());
+                DrawTextBothScreens(4 + (i - scrollOffset), line);
+            }
+            char footer[128];
+            snprintf(footer, sizeof(footer), "Game %d/%d: %s", selected + 1, (int)games.size(), games[selected].nintendontPath.c_str());
+            DrawTextBothScreens(17, footer);
+        }
+
+        DrawTextBothScreens(18, statusMsg.c_str());
+        FlipBuffers(tvBuffer, tvBufferSize, drcBuffer, drcBufferSize);
 
         OSSleepTicks(OSMillisecondsToTicks(16));
     }
 
-    WHBLogConsoleFree();
+    MEMFreeToDefaultHeap(tvBuffer);
+    MEMFreeToDefaultHeap(drcBuffer);
+    OSScreenShutdown();
+    FSShutdown();
     WHBProcShutdown();
     return 0;
 }
